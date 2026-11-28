@@ -9,6 +9,8 @@ import { requireAuth } from '@/lib/security/authGuard';
 import { checkRateLimit } from '@/lib/security/rateLimit';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SELF_PROFILE_QUERY_REGEX =
+  /\b(who\s+am\s+i|what(?:'s|\s+is)\s+my\s+(?:full\s+)?(?:name|role|job\s+title|designation|department|email|profile)|tell\s+me\s+(?:about\s+)?my\s+(?:name|role|email|department|profile))\b/i;
 
 export const dynamic = 'force-dynamic';
 
@@ -102,15 +104,34 @@ export async function POST(req: NextRequest) {
     };
     db.chat_messages.push(userMessage);
 
-    const ragResult = await executeRAGQuery({
-      sessionId: targetSessionId,
-      userId: currentUser.id,
-      query: query.trim(),
-      categoryId: safeCategoryId,
-      policyId: safePolicyId,
-      policyTitle: safePolicyTitle,
-      departmentId: typeof department_id === 'string' ? department_id : undefined,
-    });
+    // Answer logged-in user identity/profile questions directly from verified session (0 Gemini tokens)
+    const ragResult = SELF_PROFILE_QUERY_REGEX.test(query.trim())
+      ? {
+          message: {
+            id: crypto.randomUUID(),
+            session_id: targetSessionId,
+            sender: 'assistant' as const,
+            content: `You are signed in as **${currentUser.full_name}** (${currentUser.email}).\n\n- **Role:** ${currentUser.role.toUpperCase()}\n- **Job Title:** ${currentUser.job_title || 'Staff Member'}\n- **Department:** ${currentUser.department_name || 'Corporate'}`,
+            citations: [],
+            is_fallback: false,
+            retrieved_chunk_ids: [],
+            created_at: new Date().toISOString(),
+          },
+          retrievedChunks: [],
+        }
+      : await executeRAGQuery({
+          sessionId: targetSessionId,
+          userId: currentUser.id,
+          query: query.trim(),
+          categoryId: safeCategoryId,
+          policyId: safePolicyId,
+          policyTitle: safePolicyTitle,
+          departmentId: typeof department_id === 'string' ? department_id : undefined,
+        });
+
+    if (SELF_PROFILE_QUERY_REGEX.test(query.trim())) {
+      db.chat_messages.push(ragResult.message);
+    }
 
     if (isSupabaseConfigured) {
       try {

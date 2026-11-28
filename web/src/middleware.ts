@@ -1,38 +1,33 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { SESSION_COOKIE_NAME, verifySessionToken } from '@/lib/security/session';
 
-export function middleware(request: NextRequest) {
+export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  const token = request.cookies.get('session_token')?.value;
+  const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
 
-  let sessionUser: { userId: string; email: string; role: string; status?: string } | null = null;
-  if (token) {
-    try {
-      sessionUser = JSON.parse(Buffer.from(token, 'base64').toString('utf-8'));
-    } catch {
-      sessionUser = null;
-    }
-  }
-
-  // Purge any legacy mock users from older sessions
-  const isMockUser =
-    sessionUser &&
-    (sessionUser.userId === 'usr-emp-1' ||
-      sessionUser.userId === 'usr-admin-1' ||
-      sessionUser.userId === 'usr-hr-1' ||
-      sessionUser.email === 'employee@company.com' ||
-      sessionUser.email === 'admin@company.com');
-
-  if (isMockUser) {
-    const loginUrl = new URL('/login', request.url);
-    const response = NextResponse.redirect(loginUrl);
-    response.cookies.delete('session_token');
-    return response;
-  }
+  const sessionUser = await verifySessionToken(token);
 
   const isAuthPage = pathname === '/login';
   const isPendingPage = pathname === '/pending-approval';
-  const isProtectedPage = pathname.startsWith('/chat') || pathname.startsWith('/policies') || pathname.startsWith('/admin');
+  const isProtectedPage =
+    pathname.startsWith('/chat') ||
+    pathname.startsWith('/policies') ||
+    pathname.startsWith('/admin');
+
+  // If a tampered/legacy/expired cookie exists, purge it cleanly
+  if (token && !sessionUser) {
+    if (isProtectedPage || isPendingPage) {
+      const loginUrl = new URL('/login', request.url);
+      loginUrl.searchParams.set('redirect', pathname);
+      const response = NextResponse.redirect(loginUrl);
+      response.cookies.delete(SESSION_COOKIE_NAME);
+      return response;
+    }
+    const response = NextResponse.next();
+    response.cookies.delete(SESSION_COOKIE_NAME);
+    return response;
+  }
 
   // 1. Not authenticated -> redirect to /login
   if (!sessionUser && (isProtectedPage || isPendingPage)) {

@@ -1,12 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/store/db';
+import { requireAuth } from '@/lib/security/authGuard';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
+  const auth = await requireAuth(req, { roles: ['admin', 'hr'] });
+  if (auth.errorResponse) return auth.errorResponse;
+
   const { searchParams } = new URL(req.url);
   const action = searchParams.get('action');
-  const limit = parseInt(searchParams.get('limit') || '50', 10);
+  const parsedLimit = parseInt(searchParams.get('limit') || '50', 10);
+  const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 200) : 50;
 
   let logs = [...db.audit_logs];
 
@@ -14,7 +19,6 @@ export async function GET(req: NextRequest) {
     logs = logs.filter(l => l.action.toLowerCase() === action.toLowerCase());
   }
 
-  // Enrich with user email
   const enriched = logs.slice(0, limit).map(l => {
     const user = db.profiles.find(p => p.id === l.user_id);
     return {

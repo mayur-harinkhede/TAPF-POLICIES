@@ -3,22 +3,24 @@ import { db } from '@/lib/store/db';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
 import { Feedback } from '@/types';
+import { requireAuth } from '@/lib/security/authGuard';
+
+export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
-    const { message_id, user_id, is_helpful, comment } = await req.json();
+    const auth = await requireAuth(req);
+    if (auth.errorResponse) return auth.errorResponse;
+    const actorUserId = auth.user.id;
 
-    const token = req.cookies.get('session_token')?.value;
-    let actorUserId = user_id;
-    if (!actorUserId && token) {
-      try {
-        const sessionData = JSON.parse(Buffer.from(token, 'base64').toString('utf-8'));
-        actorUserId = sessionData.userId;
-      } catch {}
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid request payload' }, { status: 400 });
     }
-    actorUserId = actorUserId || 'anonymous-employee';
 
-    if (!message_id) {
+    const { message_id, is_helpful, comment } = body;
+
+    if (!message_id || typeof message_id !== 'string') {
       return NextResponse.json({ error: 'message_id is required' }, { status: 400 });
     }
 
@@ -27,18 +29,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Message not found' }, { status: 404 });
     }
 
+    const ownerSession = db.chat_sessions.find(s => s.id === message.session_id);
+    if (ownerSession && ownerSession.user_id !== actorUserId) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    const cleanComment = typeof comment === 'string' ? comment.trim().slice(0, 500) : null;
+
     const feedbackObj: Feedback = {
       id: `fb-${Date.now()}`,
       message_id,
       user_id: actorUserId,
       is_helpful: Boolean(is_helpful),
-      comment: comment || null,
+      comment: cleanComment,
       created_at: new Date().toISOString(),
     };
 
     message.feedback = feedbackObj;
 
-    // Sync feedback to Supabase tb_feedback if live
     if (isSupabaseConfigured) {
       try {
         await supabaseAdmin.from('tb_feedback').insert({
@@ -53,7 +61,6 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Audit log
     db.audit_logs.unshift({
       id: `log-${Date.now()}`,
       user_id: actorUserId,
@@ -63,13 +70,15 @@ export async function POST(req: NextRequest) {
       details: {
         message_id,
         is_helpful: feedbackObj.is_helpful,
-        has_comment: Boolean(comment),
+        has_comment: Boolean(cleanComment),
       },
       created_at: new Date().toISOString(),
     });
+    if (db.audit_logs.length > 1000) db.audit_logs.length = 1000;
 
     return NextResponse.json({ success: true, feedback: feedbackObj });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+  } catch (err) {
+    console.error('Feedback error:', err);
+    return NextResponse.json({ error: 'Failed to submit feedback' }, { status: 500 });
   }
 }

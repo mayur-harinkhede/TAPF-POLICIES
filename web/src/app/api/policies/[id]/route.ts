@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/store/db';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
+import { requireAuth } from '@/lib/security/authGuard';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,11 +10,24 @@ export async function GET(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {
+  const auth = await requireAuth(req);
+  if (auth.errorResponse) return auth.errorResponse;
+
+  const isPrivileged = auth.user.role === 'admin' || auth.user.role === 'hr';
   const policy = db.policies.find(p => p.id === params.id);
   if (!policy) {
     return NextResponse.json({ error: 'Policy not found' }, { status: 404 });
   }
-  const versions = db.policy_versions.filter(v => v.policy_id === params.id);
+
+  const allVersions = db.policy_versions.filter(v => v.policy_id === params.id);
+  const versions = isPrivileged
+    ? allVersions
+    : allVersions.filter(v => v.status === 'published');
+
+  if (!isPrivileged && versions.length === 0) {
+    return NextResponse.json({ error: 'Policy not found' }, { status: 404 });
+  }
+
   return NextResponse.json({ policy, versions });
 }
 
@@ -22,6 +36,9 @@ export async function DELETE(
   { params }: { params: { id: string } }
 ) {
   try {
+    const auth = await requireAuth(req, { roles: ['admin', 'hr'] });
+    if (auth.errorResponse) return auth.errorResponse;
+
     await db.syncFromSupabase(true);
     const policyId = params.id;
     const policyIndex = db.policies.findIndex(p => p.id === policyId);
@@ -30,12 +47,10 @@ export async function DELETE(
       return NextResponse.json({ error: 'Policy not found' }, { status: 404 });
     }
 
-    // Find versions belonging to this policy
     const versionIds = db.policy_versions
       .filter(v => v.policy_id === policyId)
       .map(v => v.id);
 
-    // Remove chunks & versions in Supabase first (cascade/explicit)
     if (isSupabaseConfigured) {
       try {
         if (versionIds.length > 0) {
@@ -48,19 +63,26 @@ export async function DELETE(
       }
     }
 
-    // Remove chunks
     db.document_chunks = db.document_chunks.filter(c => !versionIds.includes(c.version_id));
-
-    // Remove versions
     db.policy_versions = db.policy_versions.filter(v => v.policy_id !== policyId);
-
-    // Remove policy
     if (policyIndex !== -1) {
       db.policies.splice(policyIndex, 1);
     }
 
+    db.audit_logs.unshift({
+      id: `log-${Date.now()}`,
+      user_id: auth.user.id,
+      action: 'POLICY_DELETE',
+      entity_type: 'policy',
+      entity_id: policyId,
+      details: { versions_removed: versionIds.length },
+      created_at: new Date().toISOString(),
+    });
+    if (db.audit_logs.length > 1000) db.audit_logs.length = 1000;
+
     return NextResponse.json({ success: true, message: 'Policy successfully removed' });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+  } catch (err) {
+    console.error('Policy delete error:', err);
+    return NextResponse.json({ error: 'Failed to remove policy' }, { status: 500 });
   }
 }

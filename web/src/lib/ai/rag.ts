@@ -2,6 +2,7 @@ import { db } from '@/lib/store/db';
 import { aiProvider } from './provider';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
+import { detectPromptInjection } from '@/lib/security/promptGuard';
 import { ChatMessage, DocumentChunk } from '@/types';
 import crypto from 'crypto';
 
@@ -34,6 +35,34 @@ export interface RAGResult {
 
 export async function executeRAGQuery(options: ExecuteRAGOptions): Promise<RAGResult> {
   const { sessionId, userId, query, categoryId, policyId, policyTitle } = options;
+  const targetSessionId = sessionId || crypto.randomUUID();
+
+  // Prompt injection / system-prompt exfiltration guard (0 Gemini tokens spent)
+  if (detectPromptInjection(query)) {
+    const blockedMsg: ChatMessage = {
+      id: crypto.randomUUID(),
+      session_id: targetSessionId,
+      sender: 'assistant',
+      content:
+        "I can only answer factual questions grounded in approved TAPF company policy documents. Please rephrase your question around an official policy rule.",
+      citations: [],
+      is_fallback: true,
+      retrieved_chunk_ids: [],
+      created_at: new Date().toISOString(),
+    };
+    db.chat_messages.push(blockedMsg);
+    db.audit_logs.unshift({
+      id: `log-${Date.now()}`,
+      user_id: userId,
+      action: 'PROMPT_INJECTION_BLOCKED',
+      entity_type: 'chat_query',
+      entity_id: blockedMsg.id,
+      details: { query: query.slice(0, 120) },
+      created_at: new Date().toISOString(),
+    });
+    if (db.audit_logs.length > 1000) db.audit_logs.length = 1000;
+    return { message: blockedMsg, retrievedChunks: [] };
+  }
 
   await db.syncFromSupabase();
 
@@ -121,7 +150,6 @@ export async function executeRAGQuery(options: ExecuteRAGOptions): Promise<RAGRe
     }
   }
 
-  const targetSessionId = sessionId || crypto.randomUUID();
   const assistantMessage: ChatMessage = {
     id: crypto.randomUUID(),
     session_id: targetSessionId,
@@ -156,6 +184,7 @@ export async function executeRAGQuery(options: ExecuteRAGOptions): Promise<RAGRe
     ip_address: '127.0.0.1',
     created_at: new Date().toISOString(),
   });
+  if (db.audit_logs.length > 1000) db.audit_logs.length = 1000;
 
   return {
     message: assistantMessage,

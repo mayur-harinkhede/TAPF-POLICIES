@@ -2,10 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/store/db';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
+import { requireAuth } from '@/lib/security/authGuard';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
+  const auth = await requireAuth(req, { roles: ['admin', 'hr'] });
+  if (auth.errorResponse) return auth.errorResponse;
+
   let analytics = db.getAnalytics();
   if (isSupabaseConfigured) {
     try {

@@ -4,35 +4,20 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
 import { ChatSession } from '@/types';
 import crypto from 'crypto';
-
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { requireAuth } from '@/lib/security/authGuard';
 
 export const dynamic = 'force-dynamic';
 
-function getUserIdFromCookie(req: NextRequest): string | null {
-  const token = req.cookies.get('session_token')?.value;
-  if (!token) return null;
-  try {
-    const sessionData = JSON.parse(Buffer.from(token, 'base64').toString('utf-8'));
-    if (sessionData.userId && UUID_REGEX.test(sessionData.userId)) {
-      return sessionData.userId;
-    }
-  } catch {}
-  return null;
-}
-
 export async function GET(req: NextRequest) {
-  const userId = getUserIdFromCookie(req);
-  if (!userId) {
-    return NextResponse.json({ sessions: [] }, { status: 401 });
-  }
+  const auth = await requireAuth(req);
+  if (auth.errorResponse) return auth.errorResponse;
+  const userId = auth.user.id;
 
   const { searchParams } = new URL(req.url);
-  const search = searchParams.get('search')?.toLowerCase();
+  const search = searchParams.get('search')?.toLowerCase().slice(0, 120);
   const categoryId = searchParams.get('category_id');
   const policyId = searchParams.get('policy_id');
 
-  // Sync sessions from Supabase so history persists across restarts
   if (isSupabaseConfigured) {
     try {
       const { data: sbSessions } = await supabaseAdmin
@@ -93,25 +78,38 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const userId = getUserIdFromCookie(req);
-    if (!userId) {
-      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
-    }
+    const auth = await requireAuth(req);
+    if (auth.errorResponse) return auth.errorResponse;
+    const userId = auth.user.id;
 
     const body = await req.json().catch(() => ({}));
-    const policyId = body.policy_id && body.policy_id !== 'all' ? body.policy_id : undefined;
-    const scopeKey = policyId ? `pol:${policyId}` : body.category_id || 'all';
-    const scopeName = body.policy_title || body.category_name || 'All Policies';
+    const policyId =
+      typeof body.policy_id === 'string' && body.policy_id !== 'all'
+        ? body.policy_id.slice(0, 64)
+        : undefined;
+    const scopeKey = policyId
+      ? `pol:${policyId}`
+      : typeof body.category_id === 'string'
+        ? body.category_id.slice(0, 64)
+        : 'all';
+    const scopeName =
+      (typeof body.policy_title === 'string' ? body.policy_title.slice(0, 200) : undefined) ||
+      (typeof body.category_name === 'string' ? body.category_name.slice(0, 120) : undefined) ||
+      'All Policies';
+    const cleanTitle =
+      typeof body.title === 'string' && body.title.trim()
+        ? body.title.trim().slice(0, 200)
+        : 'New Conversation';
 
     const newSession: ChatSession = {
       id: crypto.randomUUID(),
       user_id: userId,
-      title: body.title || 'New Conversation',
+      title: cleanTitle,
       is_archived: false,
       category_id: scopeKey,
       category_name: scopeName,
       policy_id: policyId,
-      policy_title: body.policy_title || undefined,
+      policy_title: typeof body.policy_title === 'string' ? body.policy_title.slice(0, 200) : undefined,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
       message_count: 0,
@@ -135,7 +133,8 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json({ session: newSession }, { status: 201 });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+  } catch (err) {
+    console.error('Session create error:', err);
+    return NextResponse.json({ error: 'Failed to create conversation' }, { status: 500 });
   }
 }

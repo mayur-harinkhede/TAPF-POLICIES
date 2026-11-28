@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/store/db';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
+import { requireAuth } from '@/lib/security/authGuard';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -12,20 +13,19 @@ export async function POST(
   { params }: { params: { id: string } }
 ) {
   try {
+    const auth = await requireAuth(req, { roles: ['admin', 'hr'] });
+    if (auth.errorResponse) return auth.errorResponse;
+
     await db.syncFromSupabase(true);
 
     const policyId = params.id;
     const body = await req.json().catch(() => ({}));
     const { version_id } = body;
-    let actorId = body.user_id;
-    const token = req.cookies.get('session_token')?.value;
-    if (!actorId && token) {
-      try {
-        const sessionData = JSON.parse(Buffer.from(token, 'base64').toString('utf-8'));
-        actorId = sessionData.userId;
-      } catch {}
+    const validActorUuid = UUID_REGEX.test(auth.user.id) ? auth.user.id : null;
+
+    if (!version_id || typeof version_id !== 'string') {
+      return NextResponse.json({ error: 'version_id is required' }, { status: 400 });
     }
-    const validActorUuid = actorId && UUID_REGEX.test(actorId) ? actorId : null;
 
     const policy = db.policies.find(p => p.id === policyId);
     if (!policy) {
@@ -37,7 +37,6 @@ export async function POST(
       return NextResponse.json({ error: 'Policy version not found' }, { status: 404 });
     }
 
-    // Auto-supersede previously published versions of this policy
     db.policy_versions.forEach(v => {
       if (v.policy_id === policyId && v.id !== version_id && v.status === 'published') {
         v.status = 'superseded';
@@ -45,7 +44,6 @@ export async function POST(
       }
     });
 
-    // Mark current version as published
     version.status = 'published';
     version.approved_by = validActorUuid;
     version.published_at = new Date().toISOString();
@@ -70,7 +68,7 @@ export async function POST(
         .eq('id', version_id);
 
       if (pubErr) {
-        return NextResponse.json({ error: pubErr.message }, { status: 500 });
+        return NextResponse.json({ error: 'Database publish failed' }, { status: 500 });
       }
     }
 
@@ -88,9 +86,11 @@ export async function POST(
       },
       created_at: new Date().toISOString(),
     });
+    if (db.audit_logs.length > 1000) db.audit_logs.length = 1000;
 
     return NextResponse.json({ success: true, version });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+  } catch (err) {
+    console.error('Publish policy error:', err);
+    return NextResponse.json({ error: 'Failed to publish policy' }, { status: 500 });
   }
 }

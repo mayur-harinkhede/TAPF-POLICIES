@@ -3,11 +3,18 @@ import { db } from '@/lib/store/db';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
 import { UserProfile } from '@/types';
+import { requireAuth } from '@/lib/security/authGuard';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VALID_ROLES = new Set(['admin', 'hr', 'employee']);
 
 export const dynamic = 'force-dynamic';
 export const fetchCache = 'force-no-store';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const auth = await requireAuth(req, { roles: ['admin', 'hr'] });
+  if (auth.errorResponse) return auth.errorResponse;
+
   if (isSupabaseConfigured) {
     try {
       const { data: sbProfiles } = await supabaseAdmin
@@ -16,7 +23,6 @@ export async function GET() {
         .order('created_at', { ascending: false });
 
       if (sbProfiles) {
-        // Replace in-memory list strictly with Supabase truth so deleted users vanish immediately
         db.profiles = sbProfiles.map(sb => ({
           id: sb.id,
           email: sb.email,
@@ -38,8 +44,9 @@ export async function GET() {
 
   const employees = db.profiles.map(p => {
     const department = db.departments.find(d => d.id === p.department_id);
+    const { password: _omitted, ...safeProfile } = p;
     return {
-      ...p,
+      ...safeProfile,
       department_name: p.department_name || department?.name || 'General',
       approval_status: p.is_active ? 'approved' : 'pending',
     };
@@ -57,16 +64,28 @@ export async function GET() {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const body = await req.json();
-    const { user_id, action, role, is_active, department_id, admin_id } = body;
+    const auth = await requireAuth(req, { roles: ['admin', 'hr'] });
+    if (auth.errorResponse) return auth.errorResponse;
+    const actor = auth.user;
 
-    const token = req.cookies.get('session_token')?.value;
-    let actorAdminId = admin_id;
-    if (token) {
-      try {
-        const sessionData = JSON.parse(Buffer.from(token, 'base64').toString('utf-8'));
-        actorAdminId = sessionData.userId;
-      } catch {}
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid request payload' }, { status: 400 });
+    }
+
+    const { user_id, action, role, is_active, department_id } = body;
+
+    if (!user_id || typeof user_id !== 'string' || !UUID_REGEX.test(user_id)) {
+      return NextResponse.json({ error: 'Valid user_id is required' }, { status: 400 });
+    }
+
+    if (role !== undefined && !VALID_ROLES.has(role)) {
+      return NextResponse.json({ error: 'Invalid role value' }, { status: 400 });
+    }
+
+    // Prevent self-lockout / self-demotion
+    if (user_id === actor.id && (action === 'reject' || is_active === false || (role && role !== actor.role))) {
+      return NextResponse.json({ error: 'You cannot deactivate or demote your own account.' }, { status: 400 });
     }
 
     let profile = db.profiles.find(p => p.id === user_id);
@@ -86,6 +105,14 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'Employee not found' }, { status: 404 });
     }
 
+    // Only admin can grant admin role or modify existing admin accounts
+    if ((role === 'admin' || profile.role === 'admin') && actor.role !== 'admin') {
+      return NextResponse.json(
+        { error: 'Only an Administrator can assign or modify Admin accounts.' },
+        { status: 403 }
+      );
+    }
+
     if (action === 'approve') {
       profile.is_active = true;
       profile.approval_status = 'approved';
@@ -99,7 +126,9 @@ export async function PATCH(req: NextRequest) {
         profile.is_active = is_active;
         profile.approval_status = is_active ? 'approved' : 'pending';
       }
-      if (department_id) profile.department_id = department_id;
+      if (typeof department_id === 'string' && UUID_REGEX.test(department_id)) {
+        profile.department_id = department_id;
+      }
     }
     profile.updated_at = new Date().toISOString();
 
@@ -114,13 +143,13 @@ export async function PATCH(req: NextRequest) {
         })
         .eq('id', user_id);
       if (upErr) {
-        return NextResponse.json({ error: upErr.message }, { status: 500 });
+        return NextResponse.json({ error: 'Database update failed' }, { status: 500 });
       }
     }
 
     db.audit_logs.unshift({
       id: `log-${Date.now()}`,
-      user_id: actorAdminId || profile.id,
+      user_id: actor.id,
       action: action === 'approve' ? 'EMPLOYEE_REGISTRATION_APPROVED' : 'EMPLOYEE_PERMISSIONS_UPDATE',
       entity_type: 'profile',
       entity_id: profile.id,
@@ -132,23 +161,38 @@ export async function PATCH(req: NextRequest) {
       },
       created_at: new Date().toISOString(),
     });
+    if (db.audit_logs.length > 1000) db.audit_logs.length = 1000;
 
     return NextResponse.json({ success: true, profile });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+  } catch (err) {
+    console.error('Admin PATCH employees error:', err);
+    return NextResponse.json({ error: 'Failed to update user' }, { status: 500 });
   }
 }
 
 export async function DELETE(req: NextRequest) {
   try {
+    const auth = await requireAuth(req, { roles: ['admin', 'hr'] });
+    if (auth.errorResponse) return auth.errorResponse;
+    const actor = auth.user;
+
     const { searchParams } = new URL(req.url);
     let userId = searchParams.get('user_id');
     if (!userId) {
       const body = await req.json().catch(() => ({}));
       userId = body.user_id;
     }
-    if (!userId) {
-      return NextResponse.json({ error: 'user_id is required' }, { status: 400 });
+    if (!userId || typeof userId !== 'string' || !UUID_REGEX.test(userId)) {
+      return NextResponse.json({ error: 'Valid user_id is required' }, { status: 400 });
+    }
+
+    if (userId === actor.id) {
+      return NextResponse.json({ error: 'You cannot delete your own account.' }, { status: 400 });
+    }
+
+    const target = db.profiles.find(p => p.id === userId);
+    if (target?.role === 'admin' && actor.role !== 'admin') {
+      return NextResponse.json({ error: 'Only an Administrator can delete an Admin account.' }, { status: 403 });
     }
 
     db.profiles = db.profiles.filter(p => p.id !== userId);
@@ -160,15 +204,18 @@ export async function DELETE(req: NextRequest) {
 
     db.audit_logs.unshift({
       id: `log-${Date.now()}`,
+      user_id: actor.id,
       action: 'EMPLOYEE_ACCOUNT_DELETED',
       entity_type: 'profile',
       entity_id: userId,
       details: { deleted_user_id: userId },
       created_at: new Date().toISOString(),
     });
+    if (db.audit_logs.length > 1000) db.audit_logs.length = 1000;
 
     return NextResponse.json({ success: true, message: 'User permanently deleted from Auth and Profiles.' });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+  } catch (err) {
+    console.error('Admin DELETE employee error:', err);
+    return NextResponse.json({ error: 'Failed to delete user' }, { status: 500 });
   }
 }

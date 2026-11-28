@@ -2,18 +2,50 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/store/db';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase/client';
 import { supabaseAdmin } from '@/lib/supabase/admin';
+import {
+  buildSessionCookieOptions,
+  SESSION_COOKIE_NAME,
+  signSessionToken,
+} from '@/lib/security/session';
+import { checkRateLimit, getClientIp } from '@/lib/security/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
-    const { email, password } = await req.json();
+    const clientIp = getClientIp(req);
+    const ipLimit = checkRateLimit(`login-ip:${clientIp}`, 15, 60_000);
+    if (!ipLimit.allowed) {
+      return NextResponse.json(
+        { error: `Too many sign-in attempts. Please try again in ${ipLimit.retryAfterSec}s.` },
+        { status: 429, headers: { 'Retry-After': String(ipLimit.retryAfterSec) } }
+      );
+    }
 
-    if (!email || !password) {
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid request payload' }, { status: 400 });
+    }
+
+    const { email, password } = body;
+
+    if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
       return NextResponse.json({ error: 'Email and password are required' }, { status: 400 });
     }
 
+    if (email.length > 254 || password.length > 128) {
+      return NextResponse.json({ error: 'Invalid credential format' }, { status: 400 });
+    }
+
     const emailTrimmed = email.trim().toLowerCase();
+    const acctLimit = checkRateLimit(`login-acct:${clientIp}:${emailTrimmed}`, 8, 60_000);
+    if (!acctLimit.allowed) {
+      return NextResponse.json(
+        { error: `Too many attempts for this account. Wait ${acctLimit.retryAfterSec}s.` },
+        { status: 429, headers: { 'Retry-After': String(acctLimit.retryAfterSec) } }
+      );
+    }
+
     let authenticatedUser: {
       id: string;
       email: string;
@@ -26,7 +58,6 @@ export async function POST(req: NextRequest) {
     } | null = null;
 
     if (isSupabaseConfigured) {
-      // Strictly authenticate via Supabase Auth (never bypass or fall back to local memory)
       const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
         email: emailTrimmed,
         password,
@@ -38,7 +69,7 @@ export async function POST(req: NextRequest) {
             error:
               authError?.message === 'Invalid login credentials'
                 ? 'Invalid corporate email or password. Please verify your credentials.'
-                : authError?.message || 'Invalid corporate email or password.',
+                : 'Invalid corporate email or password.',
           },
           { status: 401 }
         );
@@ -57,7 +88,7 @@ export async function POST(req: NextRequest) {
           { error: 'This account has been deleted or is not authorized. Please contact an Administrator.' },
           { status: 403 }
         );
-        res.cookies.delete('session_token');
+        res.cookies.delete(SESSION_COOKIE_NAME);
         return res;
       }
 
@@ -89,7 +120,6 @@ export async function POST(req: NextRequest) {
       if (existingIdx >= 0) db.profiles[existingIdx] = userObj;
       else db.profiles.push(userObj);
     } else {
-      // Offline / unconfigured fallback only when Supabase is not configured
       const user = db.profiles.find(p => p.email.toLowerCase() === emailTrimmed);
       if (!user || (user.password && user.password !== password)) {
         return NextResponse.json(
@@ -110,16 +140,13 @@ export async function POST(req: NextRequest) {
     }
 
     const isPending = !authenticatedUser.is_active;
-
-    const sessionData = {
+    const sessionToken = await signSessionToken({
       userId: authenticatedUser.id,
       email: authenticatedUser.email,
       role: authenticatedUser.role,
       name: authenticatedUser.full_name,
       status: isPending ? 'pending' : 'approved',
-    };
-
-    const sessionToken = Buffer.from(JSON.stringify(sessionData)).toString('base64');
+    });
 
     db.audit_logs.unshift({
       id: `log-${Date.now()}`,
@@ -129,9 +156,10 @@ export async function POST(req: NextRequest) {
       entity_type: 'auth_session',
       entity_id: authenticatedUser.id,
       details: { role: authenticatedUser.role, is_pending: isPending },
-      ip_address: '127.0.0.1',
+      ip_address: clientIp,
       created_at: new Date().toISOString(),
     });
+    if (db.audit_logs.length > 1000) db.audit_logs.length = 1000;
 
     const response = NextResponse.json({
       success: true,
@@ -140,16 +168,11 @@ export async function POST(req: NextRequest) {
       user: authenticatedUser,
     });
 
-    response.cookies.set('session_token', sessionToken, {
-      httpOnly: true,
-      path: '/',
-      maxAge: 60 * 60 * 24 * 7,
-      sameSite: 'lax',
-      secure: req.url.startsWith('https://'),
-    });
+    response.cookies.set(SESSION_COOKIE_NAME, sessionToken, buildSessionCookieOptions(req.url));
 
     return response;
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || 'Authentication error' }, { status: 500 });
+  } catch (err) {
+    console.error('Login error:', err);
+    return NextResponse.json({ error: 'Authentication failed' }, { status: 500 });
   }
 }

@@ -10,27 +10,41 @@ import path from 'path';
 import crypto from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { requireAuth } from '@/lib/security/authGuard';
+import { checkRateLimit } from '@/lib/security/rateLimit';
 
 const execFilePromise = promisify(execFile);
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_UPLOAD_BYTES = (Number(process.env.MAX_UPLOAD_SIZE_MB) || 25) * 1024 * 1024;
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAuth(req, { roles: ['admin', 'hr'] });
+    if (auth.errorResponse) return auth.errorResponse;
+
+    const rate = checkRateLimit(`doc-upload:${auth.user.id}`, 10, 300_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { error: `Too many document uploads. Please wait ${rate.retryAfterSec}s.` },
+        { status: 429, headers: { 'Retry-After': String(rate.retryAfterSec) } }
+      );
+    }
+
     await db.syncFromSupabase();
 
     const formData = await req.formData();
     const file = formData.get('file') as File | null;
     let isNewPolicy = formData.get('is_new_policy') === 'true';
     const policyIdInput = (formData.get('policy_id') as string) || '';
-    const policyTitle = (formData.get('title') as string) || '';
+    const policyTitle = ((formData.get('title') as string) || '').slice(0, 200);
     const rawCategoryId = (formData.get('category_id') as string) || '';
     const rawDepartmentId = (formData.get('department_id') as string) || '';
-    const policyCode = (formData.get('code') as string) || '';
-    const versionNumber = (formData.get('version_number') as string) || '1.0';
+    const policyCode = ((formData.get('code') as string) || '').slice(0, 50);
+    const versionNumber = ((formData.get('version_number') as string) || '1.0').slice(0, 24);
     const effectiveDate = (formData.get('effective_date') as string) || new Date().toISOString().split('T')[0];
-    const summary = (formData.get('summary') as string) || 'Initial document ingestion';
+    const summary = ((formData.get('summary') as string) || 'Initial document ingestion').slice(0, 500);
 
     const categoryId = UUID_REGEX.test(rawCategoryId)
       ? rawCategoryId
@@ -39,21 +53,15 @@ export async function POST(req: NextRequest) {
       ? rawDepartmentId
       : db.departments[0]?.id || 'd1000000-0000-0000-0000-000000000001';
 
-    const token = req.cookies.get('session_token')?.value;
-    let userId: string | null = (formData.get('user_id') as string) || null;
-    if (!userId && token) {
-      try {
-        const sessionData = JSON.parse(Buffer.from(token, 'base64').toString('utf-8'));
-        userId = sessionData.userId;
-      } catch {}
-    }
-    const validActorUuid = userId && UUID_REGEX.test(userId) ? userId : null;
+    const validActorUuid = UUID_REGEX.test(auth.user.id) ? auth.user.id : null;
 
     if (!file) {
       return NextResponse.json({ error: 'Policy file is required' }, { status: 400 });
     }
 
-    const filename = file.name;
+    // Sanitize filename to prevent path traversal (../, drive letters, control chars)
+    const rawBasename = path.basename(file.name || 'policy_document.pdf');
+    const filename = rawBasename.replace(/[^a-zA-Z0-9._ -]/g, '_').trim() || 'policy_document.pdf';
     const ext = filename.split('.').pop()?.toLowerCase();
     if (!['pdf', 'docx', 'doc', 'txt', 'md'].includes(ext || '')) {
       return NextResponse.json(
@@ -62,20 +70,36 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (file.size > 50 * 1024 * 1024) {
+    if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
       return NextResponse.json(
-        { error: 'File exceeds maximum permissible size of 50 MB.' },
+        { error: `File must be between 1 byte and ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB.` },
         { status: 400 }
       );
     }
 
-    // 1. Save buffer to local disk for PyMuPDF extraction
+    // 1. Validate magic bytes & save buffer safely inside tempDir
     const fileBuffer = Buffer.from(await file.arrayBuffer());
+    if (ext === 'pdf' && !fileBuffer.subarray(0, 5).toString('ascii').startsWith('%PDF-')) {
+      return NextResponse.json(
+        { error: 'Uploaded file does not have a valid PDF signature (%PDF-).' },
+        { status: 400 }
+      );
+    }
+    if (ext === 'docx' && (fileBuffer[0] !== 0x50 || fileBuffer[1] !== 0x4b)) {
+      return NextResponse.json(
+        { error: 'Uploaded file does not have a valid DOCX archive signature.' },
+        { status: 400 }
+      );
+    }
+
     const tempDir = path.resolve(process.cwd(), '..', 'test_policies');
     if (!fsSync.existsSync(tempDir)) {
       await fs.mkdir(tempDir, { recursive: true });
     }
-    const tempFilePath = path.join(tempDir, filename);
+    const tempFilePath = path.resolve(tempDir, filename);
+    if (!tempFilePath.startsWith(tempDir + path.sep)) {
+      return NextResponse.json({ error: 'Invalid filename path' }, { status: 400 });
+    }
     await fs.writeFile(tempFilePath, fileBuffer);
 
     // 2. Extract clean text and semantic chunks via Python PyMuPDF / python-docx
@@ -94,7 +118,8 @@ export async function POST(req: NextRequest) {
         'python',
         [scriptPath, '--file', tempFilePath, '--chunk-size', '380'],
         {
-          maxBuffer: 50 * 1024 * 1024,
+          timeout: 30_000,
+          maxBuffer: 25 * 1024 * 1024,
           env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
         }
       );

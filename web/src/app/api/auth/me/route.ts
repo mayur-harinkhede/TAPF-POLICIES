@@ -2,24 +2,30 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/store/db';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
+import {
+  buildSessionCookieOptions,
+  SESSION_COOKIE_NAME,
+  signSessionToken,
+  verifySessionToken,
+} from '@/lib/security/session';
 
 export const dynamic = 'force-dynamic';
 export const fetchCache = 'force-no-store';
 
 export async function GET(req: NextRequest) {
   try {
-    const token = req.cookies.get('session_token')?.value;
+    const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+    const sessionData = await verifySessionToken(token);
 
-    if (!token) {
-      return NextResponse.json({ user: null, pending: false }, { status: 401 });
+    if (!sessionData) {
+      const res = NextResponse.json({ user: null, pending: false }, { status: 401 });
+      if (token) res.cookies.delete(SESSION_COOKIE_NAME);
+      return res;
     }
-
-    const sessionData = JSON.parse(Buffer.from(token, 'base64').toString('utf-8'));
 
     let user = db.profiles.find(p => p.id === sessionData.userId);
 
     if (isSupabaseConfigured) {
-      // Verify user still exists in BOTH Auth and tb_profiles
       const [{ data: authUserRes }, { data: sbProfile }] = await Promise.all([
         supabaseAdmin.auth.admin.getUserById(sessionData.userId),
         supabaseAdmin
@@ -32,7 +38,7 @@ export async function GET(req: NextRequest) {
       if (!authUserRes?.user || !sbProfile) {
         db.profiles = db.profiles.filter(p => p.id !== sessionData.userId);
         const res = NextResponse.json({ user: null, pending: false, deleted: true }, { status: 401 });
-        res.cookies.delete('session_token');
+        res.cookies.delete(SESSION_COOKIE_NAME);
         return res;
       }
 
@@ -57,12 +63,12 @@ export async function GET(req: NextRequest) {
 
     if (!user) {
       const res = NextResponse.json({ user: null, pending: false }, { status: 401 });
-      res.cookies.delete('session_token');
+      res.cookies.delete(SESSION_COOKIE_NAME);
       return res;
     }
 
     const isPending = !user.is_active;
-    const expectedStatus = isPending ? 'pending' : 'approved';
+    const expectedStatus: 'pending' | 'approved' = isPending ? 'pending' : 'approved';
 
     const response = NextResponse.json(
       {
@@ -85,28 +91,21 @@ export async function GET(req: NextRequest) {
       }
     );
 
-    // Sync cookie token whenever approval status OR role changes in DB so middleware stays accurate
     if (sessionData.status !== expectedStatus || sessionData.role !== user.role) {
-      const updatedSession = {
-        ...sessionData,
+      const newToken = await signSessionToken({
+        userId: user.id,
+        email: user.email,
         role: user.role,
         name: user.full_name,
         status: expectedStatus,
-      };
-      const newToken = Buffer.from(JSON.stringify(updatedSession)).toString('base64');
-      response.cookies.set('session_token', newToken, {
-        httpOnly: true,
-        path: '/',
-        maxAge: 60 * 60 * 24 * 7,
-        sameSite: 'lax',
-        secure: req.url.startsWith('https://'),
       });
+      response.cookies.set(SESSION_COOKIE_NAME, newToken, buildSessionCookieOptions(req.url));
     }
 
     return response;
   } catch {
     const res = NextResponse.json({ user: null, pending: false }, { status: 401 });
-    res.cookies.delete('session_token');
+    res.cookies.delete(SESSION_COOKIE_NAME);
     return res;
   }
 }

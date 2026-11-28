@@ -1,0 +1,56 @@
+# ==============================================================================
+# TAPF Policies - Git Ignore Rules
+# ==============================================================================
+
+# 1. Secrets, Environment Files & Keys (NEVER commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*serviceAccount*.json
+*credentials*.json
+
+# 2. Private Corporate Policy Documents & Backups
+*.pdf
+*.doc
+*.docx
+sample_policies_backup/
+uploads/
+tmp/
+
+# 3. Node.js / Next.js
+node_modules/
+/web/node_modules/
+/web/.next/
+/web/out/
+/web/build/
+/web/.vercel/
+/web/coverage/
+/web/.pnp
+/web/.pnp.js
+/web/.yarn/install-state.gz
+/web/next-env.d.ts
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# 4. Python / FastAPI Document Service
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+venv/
+.venv/
+env/
+
+# 5. Logs, OS & Editor Files
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

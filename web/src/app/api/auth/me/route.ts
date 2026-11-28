@@ -5,6 +5,7 @@ import { isSupabaseConfigured } from '@/lib/supabase/client';
 import {
   buildSessionCookieOptions,
   SESSION_COOKIE_NAME,
+  SESSION_REFRESH_WINDOW_MS,
   signSessionToken,
   verifySessionToken,
 } from '@/lib/security/session';
@@ -26,7 +27,7 @@ export async function GET(req: NextRequest) {
     let user = db.profiles.find(p => p.id === sessionData.userId);
 
     if (isSupabaseConfigured) {
-      const [{ data: authUserRes }, { data: sbProfile }] = await Promise.all([
+      const [{ data: authUserRes, error: authErr }, { data: sbProfile, error: profErr }] = await Promise.all([
         supabaseAdmin.auth.admin.getUserById(sessionData.userId),
         supabaseAdmin
           .from('tb_profiles')
@@ -35,30 +36,51 @@ export async function GET(req: NextRequest) {
           .maybeSingle(),
       ]);
 
-      if (!authUserRes?.user || !sbProfile) {
+      // Only treat account as deleted when Supabase cleanly responds with no DB/network error AND user is absent
+      const confirmedAuthMissing = !authErr && !authUserRes?.user;
+      const confirmedProfileMissing = !profErr && !sbProfile;
+
+      if (confirmedAuthMissing || confirmedProfileMissing) {
         db.profiles = db.profiles.filter(p => p.id !== sessionData.userId);
         const res = NextResponse.json({ user: null, pending: false, deleted: true }, { status: 401 });
         res.cookies.delete(SESSION_COOKIE_NAME);
         return res;
       }
 
-      const profileObj = {
-        id: sbProfile.id,
-        email: sbProfile.email,
-        full_name: sbProfile.full_name || sbProfile.email.split('@')[0],
-        role: sbProfile.role || 'employee',
-        department_id: sbProfile.department_id,
-        department_name: sbProfile.departments?.name || 'Corporate',
-        job_title: sbProfile.job_title || 'Staff Member',
-        is_active: Boolean(sbProfile.is_active),
-        approval_status: (sbProfile.is_active ? 'approved' : 'pending') as 'approved' | 'pending',
-        created_at: sbProfile.created_at || new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      };
-      user = profileObj;
-      const idx = db.profiles.findIndex(p => p.id === sbProfile.id);
-      if (idx >= 0) db.profiles[idx] = profileObj;
-      else db.profiles.push(profileObj);
+      if (sbProfile) {
+        const profileObj = {
+          id: sbProfile.id,
+          email: sbProfile.email,
+          full_name: sbProfile.full_name || sbProfile.email.split('@')[0],
+          role: sbProfile.role || 'employee',
+          department_id: sbProfile.department_id,
+          department_name: sbProfile.departments?.name || 'Corporate',
+          job_title: sbProfile.job_title || 'Staff Member',
+          is_active: Boolean(sbProfile.is_active),
+          approval_status: (sbProfile.is_active ? 'approved' : 'pending') as 'approved' | 'pending',
+          created_at: sbProfile.created_at || new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        user = profileObj;
+        const idx = db.profiles.findIndex(p => p.id === sbProfile.id);
+        if (idx >= 0) db.profiles[idx] = profileObj;
+        else db.profiles.push(profileObj);
+      } else if (!user) {
+        // Transient DB error without cached profile: build response from verified signed session without logging user out
+        user = {
+          id: sessionData.userId,
+          email: sessionData.email,
+          full_name: sessionData.name,
+          role: sessionData.role,
+          department_id: 'd1000000-0000-0000-0000-000000000001',
+          department_name: 'Corporate',
+          job_title: 'Staff Member',
+          is_active: sessionData.status !== 'pending',
+          approval_status: sessionData.status,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+      }
     }
 
     if (!user) {
@@ -91,7 +113,9 @@ export async function GET(req: NextRequest) {
       }
     );
 
-    if (sessionData.status !== expectedStatus || sessionData.role !== user.role) {
+    // Sliding renewal + status/role sync keeps user logged in indefinitely until explicit logout
+    const needsRefresh = sessionData.exp - Date.now() < SESSION_REFRESH_WINDOW_MS;
+    if (sessionData.status !== expectedStatus || sessionData.role !== user.role || needsRefresh) {
       const newToken = await signSessionToken({
         userId: user.id,
         email: user.email,
@@ -103,9 +127,9 @@ export async function GET(req: NextRequest) {
     }
 
     return response;
-  } catch {
-    const res = NextResponse.json({ user: null, pending: false }, { status: 401 });
-    res.cookies.delete(SESSION_COOKIE_NAME);
-    return res;
+  } catch (err) {
+    // Do NOT delete the user's cookie on transient server/network errors
+    console.warn('Auth me transient error:', err);
+    return NextResponse.json({ error: 'Temporary verification issue' }, { status: 503 });
   }
 }

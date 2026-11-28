@@ -1,5 +1,7 @@
 export const SESSION_COOKIE_NAME = 'session_token';
-export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+// 365-day persistent token + automatic sliding renewal -> stays signed in until explicit logout
+export const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+export const SESSION_REFRESH_WINDOW_MS = 330 * 24 * 60 * 60 * 1000;
 
 export interface SessionPayload {
   userId: string;

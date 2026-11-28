@@ -45,7 +45,7 @@ export async function requireAuth(
       .eq('id', session.userId)
       .maybeSingle();
 
-    if (profErr || !sbProfile) {
+    if (!profErr && !sbProfile) {
       db.profiles = db.profiles.filter(p => p.id !== session.userId);
       const res = NextResponse.json(
         { error: 'Account has been deleted or is no longer registered.' },
@@ -55,23 +55,40 @@ export async function requireAuth(
       return { user: null, errorResponse: res };
     }
 
-    const mapped: UserProfile = {
-      id: sbProfile.id,
-      email: sbProfile.email,
-      full_name: sbProfile.full_name || sbProfile.email.split('@')[0],
-      role: sbProfile.role || 'employee',
-      department_id: sbProfile.department_id,
-      department_name: sbProfile.departments?.name || 'Corporate',
-      job_title: sbProfile.job_title || 'Staff Member',
-      is_active: Boolean(sbProfile.is_active),
-      approval_status: sbProfile.is_active ? 'approved' : 'pending',
-      created_at: sbProfile.created_at || new Date().toISOString(),
-      updated_at: sbProfile.updated_at || new Date().toISOString(),
-    };
-    user = mapped;
-    const idx = db.profiles.findIndex(p => p.id === sbProfile.id);
-    if (idx >= 0) db.profiles[idx] = mapped;
-    else db.profiles.push(mapped);
+    if (sbProfile) {
+      const mapped: UserProfile = {
+        id: sbProfile.id,
+        email: sbProfile.email,
+        full_name: sbProfile.full_name || sbProfile.email.split('@')[0],
+        role: sbProfile.role || 'employee',
+        department_id: sbProfile.department_id,
+        department_name: sbProfile.departments?.name || 'Corporate',
+        job_title: sbProfile.job_title || 'Staff Member',
+        is_active: Boolean(sbProfile.is_active),
+        approval_status: sbProfile.is_active ? 'approved' : 'pending',
+        created_at: sbProfile.created_at || new Date().toISOString(),
+        updated_at: sbProfile.updated_at || new Date().toISOString(),
+      };
+      user = mapped;
+      const idx = db.profiles.findIndex(p => p.id === sbProfile.id);
+      if (idx >= 0) db.profiles[idx] = mapped;
+      else db.profiles.push(mapped);
+    } else if (!user) {
+      // Transient Supabase error with cold cache: keep verified signed session usable without logging out
+      user = {
+        id: session.userId,
+        email: session.email,
+        full_name: session.name,
+        role: session.role,
+        department_id: 'd1000000-0000-0000-0000-000000000001',
+        department_name: 'Corporate',
+        job_title: 'Staff Member',
+        is_active: session.status !== 'pending',
+        approval_status: session.status,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+    }
   }
 
   if (!user) {

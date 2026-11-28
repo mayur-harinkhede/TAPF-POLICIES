@@ -184,6 +184,12 @@ export class AIProviderService {
             signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
             body: JSON.stringify({
               contents: [{ parts: [{ text: prompt }] }],
+              safetySettings: [
+                { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
+                { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
+                { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
+                { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
+              ],
               generationConfig: {
                 temperature: 0.1,
                 maxOutputTokens: maxTokens,
@@ -204,7 +210,14 @@ export class AIProviderService {
         }
 
         const data = await res.json();
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const candidate = data.candidates?.[0];
+        if (
+          data.promptFeedback?.blockReason ||
+          candidate?.finishReason === 'SAFETY'
+        ) {
+          return "I am the TAPF Corporate Policy Assistant and can only provide respectful, factual answers grounded in approved company policy documents.";
+        }
+        const text = candidate?.content?.parts?.[0]?.text || '';
         if (text.trim()) {
           return text.trim();
         }
@@ -350,57 +363,179 @@ Give a plain, direct, concise answer using ONLY the facts in <approved_policy_ex
     };
   }
 
+  private normalizeFaqTokens(text: string): Set<string> {
+    const stop = new Set([
+      'what', 'is', 'the', 'are', 'how', 'many', 'can', 'for', 'and', 'of', 'in', 'to', 'a', 'an',
+      'who', 'when', 'where', 'under', 'this', 'policy', 'tapf', 'employees', 'employee', 'rules', 'rule',
+    ]);
+    return new Set(
+      text
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter(w => w.length > 2 && !stop.has(w))
+    );
+  }
+
+  private isDuplicateFaq(candidate: SuggestedQuestion, existing: SuggestedQuestion[]): boolean {
+    const candTitle = candidate.title.toLowerCase().trim();
+    const candQuery = candidate.query.toLowerCase().trim();
+    const candTokens = this.normalizeFaqTokens(`${candidate.title} ${candidate.query}`);
+
+    for (const ex of existing) {
+      if (ex.title.toLowerCase().trim() === candTitle || ex.query.toLowerCase().trim() === candQuery) {
+        return true;
+      }
+      const exTokens = this.normalizeFaqTokens(`${ex.title} ${ex.query}`);
+      if (candTokens.size > 0 && exTokens.size > 0) {
+        let intersection = 0;
+        candTokens.forEach(t => {
+          if (exTokens.has(t)) intersection++;
+        });
+        const union = candTokens.size + exTokens.size - intersection;
+        if (union > 0 && intersection / union >= 0.6) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private parseSuggestedJsonArray(raw: string): SuggestedQuestion[] {
+    const cleaned = raw.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
+    const jsonMatch = cleaned.match(/\[[\s\S]*\]/);
+    if (!jsonMatch) return [];
+    const parsed = JSON.parse(jsonMatch[0]);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(q => q && typeof q.query === 'string' && typeof q.answer === 'string' && q.query.trim() && q.answer.trim())
+      .map(q => ({
+        title: redactSensitiveOutput(String(q.title || q.query.slice(0, 45)).trim()).slice(0, 80),
+        query: redactSensitiveOutput(String(q.query).trim()),
+        answer: redactSensitiveOutput(String(q.answer).trim()),
+        reference: redactSensitiveOutput(String(q.reference || '').trim()),
+      }));
+  }
+
   /**
-   * Generates up to 10 distinct, non-overlapping FAQ questions + exact PDF-grounded answers from uploaded PDF chunks in 1 Lite call.
+   * Generates EXACTLY 10 distinct, non-repeating FAQ questions + complete PDF-grounded answers
+   * covering the ENTIRE uploaded PDF (all pages & sections). Uses 1 primary Gemini Flash Lite call,
+   * an optional compact top-up call if fewer than 10 unique items returned, and clean chunk-grounded
+   * completion if still short so every policy displays 10 comprehensive, non-overlapping Q&As.
    */
   public async generateSuggestedQuestions(
     policyTitle: string,
     chunks: Array<{ page_number: number; section_title: string; content: string }>
   ): Promise<SuggestedQuestion[]> {
-    const apiKey = this.getActiveGeminiKey();
-    if (!apiKey || chunks.length === 0) {
+    if (chunks.length === 0) {
       return [];
     }
 
-    // Pick evenly spaced chunks (up to 10) across the PDF so FAQs cover every major section
-    const step = Math.max(1, Math.floor(chunks.length / 10));
-    const selectedChunks: typeof chunks = [];
-    for (let i = 0; i < chunks.length && selectedChunks.length < 10; i += step) {
-      selectedChunks.push(chunks[i]);
+    const apiKey = this.getActiveGeminiKey();
+    const totalPages = Math.max(...chunks.map(c => c.page_number || 1));
+
+    // Cover the ENTIRE PDF evenly from Page 1 to the last page within ~15,000 chars
+    const maxSampleChars = 15000;
+    const perChunkBudget = Math.max(300, Math.min(1800, Math.floor(maxSampleChars / chunks.length)));
+    const step = chunks.length > 35 ? Math.ceil(chunks.length / 35) : 1;
+    const digestChunks: typeof chunks = [];
+    for (let i = 0; i < chunks.length; i += step) {
+      digestChunks.push(chunks[i]);
+    }
+    // Always ensure final chunk is included so tail pages are never skipped
+    if (digestChunks[digestChunks.length - 1] !== chunks[chunks.length - 1]) {
+      digestChunks.push(chunks[chunks.length - 1]);
     }
 
-    const sampleExcerpts = selectedChunks
-      .map(c => `[p.${c.page_number} ${c.section_title}]: ${c.content.slice(0, 700)}`)
+    const fullPdfDigest = digestChunks
+      .map(
+        c =>
+          `[Page ${c.page_number}/${totalPages} | ${sanitizeForPrompt(c.section_title || 'Section', 80)}]: ${sanitizeForPrompt(c.content, perChunkBudget)}`
+      )
       .join('\n\n');
 
-    const prompt = `Document: "${policyTitle}"
-Excerpts:
-${sampleExcerpts}
-
-Based ONLY on these excerpts, return a JSON array of up to 10 distinct, NON-OVERLAPPING questions employees ask about this policy, along with their concise, direct, accurate answers grounded strictly in the text. Do NOT create two questions covering the same sub-topic—combine all rules for a topic into a single complete question & answer:
-[{"title":"Short 3-5 word topic","query":"Natural distinct question?","answer":"Direct complete concise answer (1-3 sentences) from the document.","reference":"Section/Page e.g. p.4"}]`;
-
-    try {
-      const raw = await this.callGeminiMinimal(prompt, apiKey, 2800);
-      const cleaned = raw.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
-      const jsonMatch = cleaned.match(/\[[\s\S]*\]/);
-      const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleaned);
-      if (Array.isArray(parsed)) {
-        return parsed
-          .filter(q => q && typeof q.query === 'string' && typeof q.answer === 'string')
-          .map(q => ({
-            title: q.title || q.query.slice(0, 40),
-            query: q.query,
-            answer: q.answer,
-            reference: q.reference || policyTitle,
-          }))
-          .slice(0, 10);
+    const collected: SuggestedQuestion[] = [];
+    const addUnique = (items: SuggestedQuestion[]) => {
+      for (const item of items) {
+        if (collected.length >= 10) break;
+        if (!this.isDuplicateFaq(item, collected)) {
+          collected.push({
+            ...item,
+            reference: item.reference || policyTitle,
+          });
+        }
       }
-    } catch (err) {
-      console.warn('Gemini FAQ generation notice:', err);
+    };
+
+    if (apiKey && apiKey !== 'your-gemini-api-key' && apiKey.length > 5) {
+      const primaryPrompt = `Document: "${sanitizeForPrompt(policyTitle, 150)}" (${totalPages} pages total)
+
+Full Document Excerpts (Pages 1 to ${totalPages}):
+${fullPdfDigest}
+
+TASK:
+Create EXACTLY 10 distinct, NON-REPEATING Frequently Asked Questions & complete answers covering the ENTIRE document from Page 1 to Page ${totalPages}.
+STRICT REQUIREMENTS:
+1. Return EXACTLY 10 items in the JSON array (never 6, 7, or 8—always 10 distinct questions covering all major sections across all pages).
+2. ZERO repetition or duplicate topics: Never create two questions on the same rule/leave type/sub-topic. Combine all related rules, limits, eligibility (e.g. Non-ESI, ESI, Consultants), and conditions for a topic into ONE complete, consolidated question & answer.
+3. Ground every single number, timeline, and rule strictly in the text above—never invent facts.
+4. Keep answers clear, plain, respectful, and concise (2-4 sentences covering all related details).
+5. Return ONLY a valid JSON array matching this exact schema:
+[{"title":"Short 3-5 word topic","query":"Natural distinct question?","answer":"Complete consolidated answer covering all related rules from the document.","reference":"Section Name, p.X"}]`;
+
+      try {
+        const raw = await this.callGeminiMinimal(primaryPrompt, apiKey, 4096);
+        addUnique(this.parseSuggestedJsonArray(raw));
+      } catch (err) {
+        console.warn('Gemini primary FAQ generation notice:', err);
+      }
+
+      // If Gemini returned < 10 unique topics (e.g. 7), do 1 compact top-up call targeting remaining topics
+      if (collected.length < 10) {
+        const needed = 10 - collected.length;
+        const alreadyCovered = collected.map(q => `- ${q.title}: ${q.query}`).join('\n');
+        const topUpPrompt = `Document: "${sanitizeForPrompt(policyTitle, 150)}"
+
+Excerpts across whole document:
+${fullPdfDigest}
+
+Topics ALREADY covered (DO NOT repeat or overlap with ANY of these):
+${alreadyCovered}
+
+TASK:
+Generate EXACTLY ${needed} NEW, completely different questions & consolidated answers from the UNCOVERED sections/pages of this document so the total reaches 10. Never repeat or overlap with the already-covered topics above.
+Return ONLY a valid JSON array of ${needed} items:
+[{"title":"Short 3-5 word topic","query":"Natural distinct question?","answer":"Complete consolidated answer from uncovered section.","reference":"Section Name, p.X"}]`;
+
+        try {
+          const topUpRaw = await this.callGeminiMinimal(topUpPrompt, apiKey, 2400);
+          addUnique(this.parseSuggestedJsonArray(topUpRaw));
+        } catch (err) {
+          console.warn('Gemini FAQ top-up notice:', err);
+        }
+      }
     }
 
-    return [];
+    // Deterministic whole-PDF fallback top-up if still < 10 (ensures exact 10 count without duplicate topics)
+    if (collected.length < 10) {
+      for (const c of chunks) {
+        if (collected.length >= 10) break;
+        const cleanSec = sanitizeForPrompt(c.section_title || `Page ${c.page_number} Guidelines`, 70);
+        const cleanBody = sanitizeForPrompt(c.content, 420);
+        if (cleanBody.length < 40) continue;
+        const candidate: SuggestedQuestion = {
+          title: cleanSec.slice(0, 45),
+          query: `What are the key rules under "${cleanSec}" in ${policyTitle}?`,
+          answer: cleanBody.length >= 400 ? `${cleanBody}...` : cleanBody,
+          reference: `${cleanSec}, p.${c.page_number}`,
+        };
+        if (!this.isDuplicateFaq(candidate, collected)) {
+          collected.push(candidate);
+        }
+      }
+    }
+
+    return collected.slice(0, 10);
   }
 }
 

@@ -61,31 +61,46 @@ export default function ChatPage() {
 
   const policyFaqs: FAQItem[] = React.useMemo(() => {
     const targetList = activePolicy ? [activePolicy] : scopedPolicies;
-    const collected: FAQItem[] = [];
-
-    targetList.forEach(pol => {
+    const perPolicyLists: FAQItem[][] = targetList.map(pol => {
       if (pol.suggested_questions && pol.suggested_questions.length > 0) {
-        pol.suggested_questions.forEach(sq => {
-          collected.push({
-            title: sq.title,
-            query: sq.query,
-            answer: sq.answer,
-            reference: sq.reference || pol.title,
-            policyId: pol.id,
-            policyTitle: pol.title,
-            categoryId: pol.category_id,
-          });
-        });
-      } else {
-        collected.push({
+        return pol.suggested_questions.map(sq => ({
+          title: sq.title,
+          query: sq.query,
+          answer: sq.answer,
+          reference: sq.reference || pol.title,
+          policyId: pol.id,
+          policyTitle: pol.title,
+          categoryId: pol.category_id,
+        }));
+      }
+      return [
+        {
           title: `Overview of ${pol.title}`,
           query: `What are the main rules and provisions covered in ${pol.title}?`,
           policyId: pol.id,
           policyTitle: pol.title,
           categoryId: pol.category_id,
-        });
-      }
+        },
+      ];
     });
+
+    const collected: FAQItem[] = [];
+    const seenQueries = new Set<string>();
+    const maxLen = Math.max(0, ...perPolicyLists.map(list => list.length));
+
+    // Round-robin across policies when viewing All Policies/Category, or take all 10 for single policy
+    for (let i = 0; i < maxLen && collected.length < 10; i++) {
+      for (const list of perPolicyLists) {
+        if (collected.length >= 10) break;
+        const item = list[i];
+        if (!item) continue;
+        const key = `${item.title.toLowerCase().trim()}::${item.query.toLowerCase().trim()}`;
+        if (!seenQueries.has(key)) {
+          seenQueries.add(key);
+          collected.push(item);
+        }
+      }
+    }
 
     return collected.slice(0, 10);
   }, [activePolicy, scopedPolicies]);

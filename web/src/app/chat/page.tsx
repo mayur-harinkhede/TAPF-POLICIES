@@ -15,6 +15,9 @@ import {
   ChevronDown,
   MessageSquare,
   FileText,
+  Layers,
+  BookOpen,
+  X,
 } from 'lucide-react';
 import { ChatMessage, ChatSession, Citation, Policy, PolicyCategory } from '@/types';
 
@@ -373,9 +376,87 @@ export default function ChatPage() {
     }
   };
 
+  const isFiltered = selectedCategory !== 'all' || selectedPolicyId !== 'all';
+
+  const renderTopFilters = (compact = false) => (
+    <div
+      className={`flex items-center gap-2 min-w-0 ${
+        compact ? 'w-full overflow-x-auto py-1' : 'max-w-2xl'
+      }`}
+    >
+      {/* Category Pill Select */}
+      <div className="relative flex items-center min-w-0">
+        <Layers className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#003b7a]" />
+        <select
+          aria-label="Filter by category"
+          value={selectedCategory}
+          onChange={e => handleSelectCategory(e.target.value)}
+          className={`appearance-none rounded-xl border text-xs font-medium transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#003b7a]/20 pl-8 pr-7 py-1.5 ${
+            selectedCategory !== 'all'
+              ? 'border-[#003b7a]/40 bg-blue-50/70 text-[#003b7a]'
+              : 'border-slate-200 bg-slate-50/90 text-slate-700 hover:bg-white hover:border-slate-300'
+          } ${compact ? 'max-w-[175px]' : 'max-w-[205px] xl:max-w-[230px]'}`}
+        >
+          <option value="all">All Categories ({policies.length})</option>
+          {categories.map(cat => {
+            const count = policies.filter(p => p.category_id === cat.id).length;
+            return (
+              <option key={cat.id} value={cat.id}>
+                {cat.name} ({count})
+              </option>
+            );
+          })}
+        </select>
+        <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-slate-400" />
+      </div>
+
+      {/* Policy Document Pill Select */}
+      <div className="relative flex items-center min-w-0">
+        <BookOpen className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#003b7a]" />
+        <select
+          aria-label="Filter by policy document"
+          value={selectedPolicyId}
+          onChange={e => handleSelectPolicy(e.target.value)}
+          className={`appearance-none rounded-xl border text-xs font-medium transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#003b7a]/20 pl-8 pr-7 py-1.5 ${
+            selectedPolicyId !== 'all'
+              ? 'border-[#003b7a]/40 bg-blue-50/70 text-[#003b7a]'
+              : 'border-slate-200 bg-slate-50/90 text-slate-700 hover:bg-white hover:border-slate-300'
+          } ${compact ? 'max-w-[185px]' : 'max-w-[225px] xl:max-w-[260px]'}`}
+        >
+          <option value="all">All Policies ({scopedPolicies.length})</option>
+          {scopedPolicies.map(p => (
+            <option key={p.id} value={p.id}>
+              {p.code} — {p.title}
+            </option>
+          ))}
+        </select>
+        <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-slate-400" />
+      </div>
+
+      {/* Quick Clear Filter Chip */}
+      {isFiltered && (
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedCategory('all');
+            setSelectedPolicyId('all');
+            setExpandedFaqIdx(null);
+            setActiveSessionId(null);
+            setMessages([]);
+          }}
+          className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition flex-shrink-0 cursor-pointer"
+          title="Reset filters to All Policies"
+        >
+          <X className="h-3 w-3" />
+          <span className="hidden xl:inline">Reset</span>
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <div className="h-screen overflow-hidden bg-white flex flex-col font-sans">
-      <Navbar />
+      <Navbar centerSlot={renderTopFilters(false)} />
 
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Collapsible Bot Sidebar */}
@@ -385,12 +466,6 @@ export default function ChatPage() {
           sessions={sessions}
           activeSessionId={activeSessionId}
           selectedScopeName={scopeTitle}
-          policies={policies}
-          categories={categories}
-          selectedPolicyId={selectedPolicyId}
-          selectedCategoryId={selectedCategory}
-          onSelectPolicy={handleSelectPolicy}
-          onSelectCategory={handleSelectCategory}
           onSelectSession={selectSession}
           onNewSession={handleNewSession}
           onDeleteSession={handleDeleteSession}
@@ -432,6 +507,11 @@ export default function ChatPage() {
             </div>
           </div>
 
+          {/* Mobile / Tablet Filter Strip (< lg screens) */}
+          <div className="lg:hidden px-4 py-1.5 border-b border-slate-100 bg-slate-50/60">
+            {renderTopFilters(true)}
+          </div>
+
           {/* Center Canvas: Google-style Policy Q&A Accordion + Optional Chat */}
           <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6">
             {messages.length === 0 ? (
@@ -466,7 +546,7 @@ export default function ChatPage() {
                       No policy document published in &ldquo;{scopeTitle}&rdquo; yet
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      Choose another category or policy from the left panel.
+                      Choose another category or policy from the top filter.
                     </p>
                   </div>
                 ) : (

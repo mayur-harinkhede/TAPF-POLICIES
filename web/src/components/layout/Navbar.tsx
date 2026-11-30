@@ -13,7 +13,11 @@ import {
 } from 'lucide-react';
 import { UserProfile } from '@/types';
 
-export default function Navbar() {
+interface NavbarProps {
+  centerSlot?: React.ReactNode;
+}
+
+export default function Navbar({ centerSlot }: NavbarProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
@@ -52,9 +56,9 @@ export default function Navbar() {
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
-      <div className="mx-auto flex h-14 max-w-full items-center justify-between px-4 sm:px-6">
+      <div className="mx-auto flex h-14 max-w-full items-center justify-between gap-3 px-4 sm:px-6">
         {/* Left: Clean Official Akshaya Patra Logo + Compact Navigation */}
-        <div className="flex items-center space-x-6">
+        <div className="flex items-center space-x-5 flex-shrink-0">
           <Link href="/chat" className="flex items-center transition hover:opacity-90">
             <Image
               src="/logo.png"
@@ -111,8 +115,15 @@ export default function Navbar() {
           )}
         </div>
 
+        {/* Center: Optional Contextual Controls (e.g. Policy Scope Filters on /chat) */}
+        {centerSlot && (
+          <div className="hidden lg:flex flex-1 items-center justify-center min-w-0 px-2">
+            {centerSlot}
+          </div>
+        )}
+
         {/* Right: User Profile Dropdown */}
-        <div className="flex items-center space-x-3">
+        <div className="flex items-center space-x-3 flex-shrink-0">
           {currentUser ? (
             <div className="relative">
               <button

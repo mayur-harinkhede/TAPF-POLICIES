@@ -6,13 +6,10 @@ import {
   MessageSquare,
   Search,
   Trash2,
-  BookOpen,
-  ChevronDown,
-  Layers,
   PanelLeftClose,
   X,
 } from 'lucide-react';
-import { ChatSession, Policy, PolicyCategory } from '@/types';
+import { ChatSession } from '@/types';
 
 interface ChatSidebarProps {
   isOpen: boolean;
@@ -20,12 +17,6 @@ interface ChatSidebarProps {
   sessions: ChatSession[];
   activeSessionId: string | null;
   selectedScopeName?: string;
-  policies?: Policy[];
-  categories?: PolicyCategory[];
-  selectedPolicyId?: string;
-  selectedCategoryId?: string;
-  onSelectPolicy?: (policyId: string) => void;
-  onSelectCategory?: (catId: string) => void;
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
   onDeleteSession: (sessionId: string) => void;
@@ -38,12 +29,6 @@ export default function ChatSidebar({
   sessions,
   activeSessionId,
   selectedScopeName = 'All Policies',
-  policies = [],
-  categories = [],
-  selectedPolicyId = 'all',
-  selectedCategoryId = 'all',
-  onSelectPolicy,
-  onSelectCategory,
   onSelectSession,
   onNewSession,
   onDeleteSession,
@@ -69,11 +54,6 @@ export default function ChatSidebar({
     }
     return null;
   };
-
-  const filteredPolicies =
-    selectedCategoryId === 'all'
-      ? policies
-      : policies.filter(p => p.category_id === selectedCategoryId);
 
   return (
     <aside
@@ -115,9 +95,8 @@ export default function ChatSidebar({
           </div>
         </div>
 
-        {/* New Chat + Optional Search + Scope Filters */}
+        {/* New Chat + Optional Search */}
         <div className="p-3 space-y-2.5 border-b border-slate-200/60">
-          {/* New Chat Button */}
           <button
             onClick={onNewSession}
             className="w-full flex items-center justify-between rounded-xl bg-white hover:bg-slate-100/80 border border-slate-200/90 px-3 py-2 text-xs font-semibold text-slate-800 transition shadow-2xs cursor-pointer"
@@ -131,7 +110,6 @@ export default function ChatSidebar({
             </span>
           </button>
 
-          {/* Toggleable Search Input */}
           {showSearch && (
             <div className="relative animate-in fade-in duration-150">
               <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
@@ -154,59 +132,6 @@ export default function ChatSidebar({
                   <X className="h-3.5 w-3.5" />
                 </button>
               )}
-            </div>
-          )}
-
-          {/* Category Scope Dropdown */}
-          {onSelectCategory && (
-            <div className="space-y-1 pt-0.5">
-              <label className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center space-x-1 px-0.5">
-                <Layers className="h-3 w-3" />
-                <span>Category</span>
-              </label>
-              <div className="relative">
-                <select
-                  value={selectedCategoryId}
-                  onChange={e => onSelectCategory(e.target.value)}
-                  className="w-full appearance-none rounded-xl border border-slate-200 bg-white pl-2.5 pr-7 py-1.5 text-xs font-medium text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#003b7a] transition cursor-pointer"
-                >
-                  <option value="all">All Categories ({policies.length})</option>
-                  {categories.map(cat => {
-                    const count = policies.filter(p => p.category_id === cat.id).length;
-                    return (
-                      <option key={cat.id} value={cat.id}>
-                        {cat.name} ({count})
-                      </option>
-                    );
-                  })}
-                </select>
-                <ChevronDown className="pointer-events-none absolute right-2 top-2 h-3.5 w-3.5 text-slate-400" />
-              </div>
-            </div>
-          )}
-
-          {/* Policy Document Scope Dropdown */}
-          {onSelectPolicy && (
-            <div className="space-y-1">
-              <label className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center space-x-1 px-0.5">
-                <BookOpen className="h-3 w-3" />
-                <span>Policy Document</span>
-              </label>
-              <div className="relative">
-                <select
-                  value={selectedPolicyId}
-                  onChange={e => onSelectPolicy(e.target.value)}
-                  className="w-full appearance-none rounded-xl border border-slate-200 bg-white pl-2.5 pr-7 py-1.5 text-xs font-medium text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#003b7a] transition cursor-pointer"
-                >
-                  <option value="all">All Policies ({filteredPolicies.length})</option>
-                  {filteredPolicies.map(p => (
-                    <option key={p.id} value={p.id}>
-                      {p.code} — {p.title}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="pointer-events-none absolute right-2 top-2 h-3.5 w-3.5 text-slate-400" />
-              </div>
             </div>
           )}
         </div>

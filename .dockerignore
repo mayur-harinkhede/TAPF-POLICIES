@@ -1,0 +1,16 @@
+.git
+.gitignore
+node_modules
+web/node_modules
+web/.next
+web/out
+web/.env.local
+.env
+.env.*
+*.pdf
+*.doc
+*.docx
+sample_policies_backup
+__pycache__
+.pytest_cache
+*.log

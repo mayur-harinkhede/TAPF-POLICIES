@@ -8,6 +8,7 @@ export async function middleware(request: NextRequest) {
 
   const sessionUser = await verifySessionToken(token);
 
+  const isRootPage = pathname === '/';
   const isAuthPage = pathname === '/login';
   const isPendingPage = pathname === '/pending-approval';
   const isProtectedPage =
@@ -17,9 +18,9 @@ export async function middleware(request: NextRequest) {
 
   // If a tampered/legacy/expired cookie exists, purge it cleanly
   if (token && !sessionUser) {
-    if (isProtectedPage || isPendingPage) {
+    if (isProtectedPage || isPendingPage || isRootPage) {
       const loginUrl = new URL('/login', request.url);
-      loginUrl.searchParams.set('redirect', pathname);
+      if (isProtectedPage) loginUrl.searchParams.set('redirect', pathname);
       const response = NextResponse.redirect(loginUrl);
       response.cookies.delete(SESSION_COOKIE_NAME);
       return response;
@@ -29,10 +30,10 @@ export async function middleware(request: NextRequest) {
     return response;
   }
 
-  // 1. Not authenticated -> redirect to /login
-  if (!sessionUser && (isProtectedPage || isPendingPage)) {
+  // 1. Not authenticated -> redirect directly to /login
+  if (!sessionUser && (isProtectedPage || isPendingPage || isRootPage)) {
     const loginUrl = new URL('/login', request.url);
-    loginUrl.searchParams.set('redirect', pathname);
+    if (isProtectedPage) loginUrl.searchParams.set('redirect', pathname);
     return NextResponse.redirect(loginUrl);
   }
 
@@ -44,9 +45,9 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // 3. Authenticated and Approved -> cannot stay on /pending-approval or /login
+  // 3. Authenticated and Approved -> go straight to /chat (never stay on /, /login, or /pending-approval)
   if (sessionUser && sessionUser.status !== 'pending') {
-    if (isPendingPage || isAuthPage) {
+    if (isPendingPage || isAuthPage || isRootPage) {
       return NextResponse.redirect(new URL('/chat', request.url));
     }
 

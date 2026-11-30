@@ -1,7 +1,6 @@
 FROM node:20-bookworm-slim
 
-ENV NODE_ENV=production \
-    NEXT_TELEMETRY_DISABLED=1 \
+ENV NEXT_TELEMETRY_DISABLED=1 \
     PYTHONIOENCODING=utf-8
 
 # Install Python 3 + PyMuPDF + python-docx for PDF/DOCX extraction
@@ -13,9 +12,9 @@ RUN apt-get update && \
 
 WORKDIR /app
 
-# Install Node dependencies cleanly
+# Install ALL Node dependencies (including devDependencies like tailwindcss & typescript needed for next build)
 COPY web/package.json web/package-lock.json ./web/
-RUN cd web && npm ci --no-audit --no-fund
+RUN cd web && NODE_ENV=development npm ci --include=dev --no-audit --no-fund
 
 # Copy web app and Python PDF extractor
 COPY web ./web
@@ -24,15 +23,16 @@ COPY document_service/extract_pdf.py ./document_service/extract_pdf.py
 # Ensure local temp extraction folder exists
 RUN mkdir -p /app/test_policies
 
-# Optional build-time args for NEXT_PUBLIC_* if passed by Render
+# Optional build-time args for NEXT_PUBLIC_* passed by Render
 ARG NEXT_PUBLIC_SUPABASE_URL
 ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
 ENV NEXT_PUBLIC_SUPABASE_URL=$NEXT_PUBLIC_SUPABASE_URL \
     NEXT_PUBLIC_SUPABASE_ANON_KEY=$NEXT_PUBLIC_SUPABASE_ANON_KEY
 
 WORKDIR /app/web
-RUN npm run build
+RUN NODE_ENV=production npm run build
 
+ENV NODE_ENV=production
 EXPOSE 3000
 
 CMD ["sh", "-c", "npx next start -H 0.0.0.0 -p ${PORT:-3000}"]

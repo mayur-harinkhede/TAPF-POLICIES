@@ -2,7 +2,6 @@
 
 import React, { useState } from 'react';
 import Image from 'next/image';
-import { useRouter } from 'next/navigation';
 import {
   Lock,
   Mail,
@@ -25,7 +24,6 @@ const DEFAULT_DEPARTMENTS = [
 ];
 
 export default function LoginPage() {
-  const router = useRouter();
   const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
   const [departments, setDepartments] = useState(DEFAULT_DEPARTMENTS);
 
@@ -74,14 +72,9 @@ export default function LoginPage() {
         throw new Error(data.error || 'Authentication failed');
       }
 
-      if (data.redirect) {
-        router.push(data.redirect);
-      } else if (data.pending) {
-        router.push('/pending-approval');
-      } else {
-        router.push('/chat');
-      }
-      router.refresh();
+      const target =
+        data.redirect || (data.pending ? '/pending-approval' : '/chat');
+      window.location.replace(target);
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -117,8 +110,7 @@ export default function LoginPage() {
 
       setSuccessMsg(data.message || 'Account registered successfully!');
       setTimeout(() => {
-        router.push(data.redirect || (data.pending ? '/pending-approval' : '/chat'));
-        router.refresh();
+        window.location.replace(data.redirect || (data.pending ? '/pending-approval' : '/chat'));
       }, 1000);
     } catch (err: any) {
       setError(err.message);

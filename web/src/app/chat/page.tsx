@@ -15,7 +15,6 @@ import {
   ChevronDown,
   MessageSquare,
   FileText,
-  Layers,
   BookOpen,
   X,
 } from 'lucide-react';
@@ -50,17 +49,9 @@ export default function ChatPage() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const activePolicy = policies.find(p => p.id === selectedPolicyId);
-  const currentCategoryObj = categories.find(c => c.id === selectedCategory);
-  const scopeTitle = activePolicy
-    ? activePolicy.title
-    : currentCategoryObj
-    ? currentCategoryObj.name
-    : 'All Policies';
+  const scopeTitle = activePolicy ? activePolicy.title : 'HR Policies';
 
-  const scopedPolicies =
-    selectedCategory === 'all'
-      ? policies
-      : policies.filter(p => p.category_id === selectedCategory);
+  const scopedPolicies = policies;
 
   const policyFaqs: FAQItem[] = React.useMemo(() => {
     const targetList = activePolicy ? [activePolicy] : scopedPolicies;
@@ -181,24 +172,7 @@ export default function ChatPage() {
 
   const handleSelectPolicy = (polId: string) => {
     setSelectedPolicyId(polId);
-    if (polId !== 'all') {
-      const pol = policies.find(p => p.id === polId);
-      if (pol?.category_id) {
-        setSelectedCategory(pol.category_id);
-      }
-    }
-    setActiveSessionId(null);
-    setMessages([]);
-    setExpandedFaqIdx(null);
-  };
-
-  const handleSelectCategory = (catId: string) => {
-    setSelectedCategory(catId);
-    if (catId === 'all') {
-      setSelectedPolicyId('all');
-    } else if (activePolicy && activePolicy.category_id !== catId) {
-      setSelectedPolicyId('all');
-    }
+    setSelectedCategory('all');
     setActiveSessionId(null);
     setMessages([]);
     setExpandedFaqIdx(null);
@@ -376,55 +350,29 @@ export default function ChatPage() {
     }
   };
 
-  const isFiltered = selectedCategory !== 'all' || selectedPolicyId !== 'all';
+  const isFiltered = selectedPolicyId !== 'all';
 
   const renderTopFilters = (compact = false) => (
     <div
       className={`flex items-center gap-2 min-w-0 ${
-        compact ? 'w-full overflow-x-auto py-1' : 'max-w-2xl'
+        compact ? 'w-full overflow-x-auto py-1' : 'max-w-xl'
       }`}
     >
-      {/* Category Pill Select */}
-      <div className="relative flex items-center min-w-0">
-        <Layers className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#003b7a]" />
-        <select
-          aria-label="Filter by category"
-          value={selectedCategory}
-          onChange={e => handleSelectCategory(e.target.value)}
-          className={`appearance-none rounded-xl border text-xs font-medium transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#003b7a]/20 pl-8 pr-7 py-1.5 ${
-            selectedCategory !== 'all'
-              ? 'border-[#003b7a]/40 bg-blue-50/70 text-[#003b7a]'
-              : 'border-slate-200 bg-slate-50/90 text-slate-700 hover:bg-white hover:border-slate-300'
-          } ${compact ? 'max-w-[175px]' : 'max-w-[205px] xl:max-w-[230px]'}`}
-        >
-          <option value="all">All Categories ({policies.length})</option>
-          {categories.map(cat => {
-            const count = policies.filter(p => p.category_id === cat.id).length;
-            return (
-              <option key={cat.id} value={cat.id}>
-                {cat.name} ({count})
-              </option>
-            );
-          })}
-        </select>
-        <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-slate-400" />
-      </div>
-
-      {/* Policy Document Pill Select */}
+      {/* Single HR Policies Dropdown (All HR Policies + individual policies like Leave, Loan, etc.) */}
       <div className="relative flex items-center min-w-0">
         <BookOpen className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#003b7a]" />
         <select
-          aria-label="Filter by policy document"
+          aria-label="Filter by HR policy"
           value={selectedPolicyId}
           onChange={e => handleSelectPolicy(e.target.value)}
           className={`appearance-none rounded-xl border text-xs font-medium transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#003b7a]/20 pl-8 pr-7 py-1.5 ${
             selectedPolicyId !== 'all'
               ? 'border-[#003b7a]/40 bg-blue-50/70 text-[#003b7a]'
               : 'border-slate-200 bg-slate-50/90 text-slate-700 hover:bg-white hover:border-slate-300'
-          } ${compact ? 'max-w-[185px]' : 'max-w-[225px] xl:max-w-[260px]'}`}
+          } ${compact ? 'max-w-[240px]' : 'max-w-[260px] xl:max-w-[300px]'}`}
         >
-          <option value="all">All Policies ({scopedPolicies.length})</option>
-          {scopedPolicies.map(p => (
+          <option value="all">HR Policies ({policies.length})</option>
+          {policies.map(p => (
             <option key={p.id} value={p.id}>
               {p.code} — {p.title}
             </option>
@@ -437,15 +385,9 @@ export default function ChatPage() {
       {isFiltered && (
         <button
           type="button"
-          onClick={() => {
-            setSelectedCategory('all');
-            setSelectedPolicyId('all');
-            setExpandedFaqIdx(null);
-            setActiveSessionId(null);
-            setMessages([]);
-          }}
+          onClick={() => handleSelectPolicy('all')}
           className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition flex-shrink-0 cursor-pointer"
-          title="Reset filters to All Policies"
+          title="Reset filter to HR Policies"
         >
           <X className="h-3 w-3" />
           <span className="hidden xl:inline">Reset</span>

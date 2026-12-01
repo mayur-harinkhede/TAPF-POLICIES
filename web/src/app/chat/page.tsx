@@ -54,8 +54,11 @@ export default function ChatPage() {
   const scopedPolicies = policies;
 
   const policyFaqs: FAQItem[] = React.useMemo(() => {
-    const targetList = activePolicy ? [activePolicy] : scopedPolicies;
-    const perPolicyLists: FAQItem[][] = targetList.map(pol => {
+    if (!activePolicy) {
+      return [];
+    }
+
+    const perPolicyLists: FAQItem[][] = [activePolicy].map(pol => {
       if (pol.suggested_questions && pol.suggested_questions.length > 0) {
         return pol.suggested_questions.map(sq => ({
           title: sq.title,
@@ -97,7 +100,7 @@ export default function ChatPage() {
     }
 
     return collected.slice(0, 10);
-  }, [activePolicy, scopedPolicies]);
+  }, [activePolicy]);
 
   useEffect(() => {
     setIsFetchingPolicies(true);
@@ -474,12 +477,14 @@ export default function ChatPage() {
                     {activePolicy ? activePolicy.title : scopeTitle}
                   </h1>
                   <p className="text-xs text-slate-500 max-w-md mx-auto">
-                    Browse common questions directly from the approved document below, or ask your own question in chat.
+                    {activePolicy
+                      ? 'Browse common questions directly from the approved document below, or ask your own question in chat.'
+                      : 'Select a specific policy from the top dropdown to view its questions, or ask your own question below.'}
                   </p>
                 </div>
 
-                {/* Google "People also ask" style Expandable Q&A List */}
-                {isFetchingPolicies ? (
+                {/* Google "People also ask" style Expandable Q&A List (only shown when a specific policy is selected) */}
+                {!activePolicy ? null : isFetchingPolicies ? (
                   <div className="text-center py-8 text-xs text-slate-400">Loading policy Q&amp;A...</div>
                 ) : scopedPolicies.length === 0 ? (
                   <div className="w-full rounded-2xl border border-amber-200/80 bg-amber-50/50 p-5 text-center space-y-1.5">
